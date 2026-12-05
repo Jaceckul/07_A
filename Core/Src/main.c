@@ -64,7 +64,7 @@ static int8_t breath_index = 0;             //此时呼吸的LED灯编号，A板
 static int8_t breath_circular = 0;          //LED轮流呼吸次数
 static uint8_t led_change_direction = UP;   //UP表示1->4,DOWN表示4->1
 
-static uint8_t servo_mode = servo_scan;     //舵机模式
+static uint8_t servo_mode = servo_adc;     //舵机模式
 static uint8_t servo_angle = 90;             //当前舵机度数
 static uint8_t servo_direction = UP;        //UP代表0->180
 
@@ -115,7 +115,6 @@ static void LED_change(void)
 
   }
 }
-
 
 //呼吸灯呼吸函数
 static void breath_tick(void)
@@ -336,14 +335,75 @@ static void servo_tick(void)
       break;
   }
 }
-//TIM2控制不同挡位、舵机角度
 
+//K1长按触发的舵机扫描，1ms一次，5分频
+static void servo_scan_tick(void)
+{
+  static uint8_t div = 0;
+  static uint8_t last_servo_mode = servo_adc;
+
+  if(servo_mode != last_servo_mode)      //刚进入扫描
+  {
+    last_servo_mode = servo_mode;
+    if(servo_mode == servo_scan)
+    {
+      servo_direction = UP;              //90→180 起
+    }
+  }
+
+  if(++div < 5)
+  {
+    return;
+  }
+  div = 0;
+
+  if(servo_direction == UP)
+  {
+    if(servo_angle >= 180)
+    {
+      servo_direction = DOWN;
+    }
+    else
+    {
+      servo_angle ++;
+    }
+  }
+  else
+  {
+    if(servo_angle <= 0)
+    {
+      servo_direction = UP;
+    }
+    else
+    {
+      servo_angle --;
+    }
+  }
+}
+
+//TIM2控制不同挡位、舵机角度
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) //每1ms执行一次
 {
   if(htim->Instance == TIM2)
   {
-    if(controllor == controllor_joystick && executor == executor_LED) joystick_led_tick();
-    else{
+    if(controllor == controllor_joystick && executor == executor_LED) joystick_led_tick();//摇杆+LED
+    else if(controllor == controllor_joystick && executor == executor_servo) //摇杆+舵机
+    {
+    servo_tick();
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
+    }
+    else if(executor == executor_servo)      //K1 + 舵机
+    {
+      if(servo_mode == servo_scan)
+      {
+        servo_scan_tick();                   //长按切换后：持续扫描
+      }
+      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
+    }//k1 + LED
+    else
+    {
       //呼吸灯闪烁
       switch(breath_level){
         case 0:
