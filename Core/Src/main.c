@@ -38,6 +38,11 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define adc_mid  2048
+#define low_limit   1848
+#define high_limit   2282
+
+
 
 /* USER CODE END PD */
 
@@ -52,17 +57,19 @@
 static uint16_t adc_val[2];                 //摇杆x、y轴 0~4095
 
 static uint16_t breath_duty = 0;            //占空比
-static uint8_t breath_direction = UP;        //1=正在变亮，0=正在变暗
+static uint16_t blink_duty = 0;             //闪烁计时，摇杆时启用
+static uint8_t breath_direction = UP;       //1=正在变亮，0=正在变暗
 static uint8_t breath_level = 0;            //呼吸挡位
 static int8_t breath_index = 0;             //此时呼吸的LED灯编号，A板为0、1，B板为2、3
 static int8_t breath_circular = 0;          //LED轮流呼吸次数
 static uint8_t led_change_direction = UP;   //UP表示1->4,DOWN表示4->1
 
 static uint8_t servo_mode = servo_scan;     //舵机模式
-static int16_t servo_angle = 0;             //当前舵机度数
+static uint8_t servo_angle = 90;             //当前舵机度数
 static uint8_t servo_direction = UP;        //UP代表0->180
 
 static uint16_t key_cnt[3];                 //10ms记一次，5<cnt<100为有效按下，>100为有效长按
+static uint8_t joystick_mode = 0;           //0=不推 1=X前 2=X后 3=Y前 4=Y后
 static uint8_t executor = executor_LED;     //执行器默认为LED
 static uint8_t controllor = controllor_k1;  //控制器默认为k1
 
@@ -154,41 +161,220 @@ void servo_angle_k1(){
   }
 }
 
+// x、y轴优先级判断
+// 0=无 1=X前 2=X后 3=Y前 4=Y后
+static uint8_t joystick_dir(void)
+{
+  int16_t dx = (int16_t)adc_val[0] - adc_mid;
+  int16_t dy = (int16_t)adc_val[1] - adc_mid;
+  //取正
+  int16_t ax = (dx >= 0) ? dx : -dx;
+  int16_t ay = (dy >= 0) ? dy : -dy;
+
+  if(adc_val[0] > low_limit && adc_val[0] < high_limit) ax = 0;
+  if(adc_val[1] > low_limit && adc_val[1] < high_limit) ay = 0;
+
+  // 两轴都在阈值内，都无效
+  if(ax == 0 && ay == 0) return 0;
+  // 只有一边有效，直接给那一边
+  if(ax == 0) return (dy > 0) ? 4 : 3;
+  if(ay == 0) return (dx > 0) ? 1 : 2;
+  // 两轴都推了，防止多次触发
+  if(ay > ax + 200)
+  {
+    return (dy > 0) ? 4 : 3;
+  }
+  return (dx > 0) ? 1 : 2;
+}
+
+//摇杆控灯函数
+static void joystick_led_tick(void)
+{
+  switch(joystick_mode)
+  {
+    case 0:
+      breath_duty = 0;
+      breath_direction = UP;
+      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
+      break;
+
+    case 1:
+    case 2:
+      if(joystick_mode == 1)
+      {
+        led_change_direction = UP;   //D1→D4，计数加
+      }
+      else
+      {
+        led_change_direction = DOWN; //D4→D1，计数减
+      }
+
+      breath_tick();
+      breath_tick();                 //2档：每ms两次 = 999ms一周期
+
+      if(breath_index == 0)
+      {
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, breath_duty);
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
+      }
+      else if(breath_index == 1)
+      {
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, breath_duty);
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+      }
+      else
+      {
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
+      }
+      break;
+
+    case 3:
+    case 4:
+      blink_duty ++;
+      if(blink_duty >= 1000)
+      {
+        blink_duty = 0;              //1秒一轮
+      }
+
+      if(joystick_mode == 3 && blink_duty < 500)
+      {
+        //前半秒亮：D1、D2 同亮
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 999);
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 999);
+
+      }
+      else
+      {
+        //后半秒灭；case 4 时 A 板没有 D3/D4，全程灭
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
+      }
+      break;
+  }
+}
+
+//摇杆控舵机，1ms调用一次
+static void servo_tick(void)
+{
+  static uint8_t div = 0;
+  static uint8_t last_mode = 0;
+
+  //刚推入 Y 轴时，决定扫描的起步方向
+  if(joystick_mode != last_mode)
+  {
+    last_mode = joystick_mode;
+
+    if(joystick_mode == 3)
+    {
+      servo_direction = UP;                 //Y前：90→180→0…
+    }
+    if(joystick_mode == 4)
+    {
+      servo_direction = DOWN;               //Y后：90→0→180…
+    }
+  }
+
+  if(++div < 5)
+  {
+    return;                                 //每5ms才走一度
+  }
+  div = 0;
+
+  switch(joystick_mode)
+  {
+    case 0:                                 //不推：回中 90
+      if(servo_angle > 90)
+      {
+        servo_angle --;
+      }
+      else if(servo_angle < 90)
+      {
+        servo_angle ++;
+      }
+      break;
+
+    case 1:                                 //X前：加，到 180 停
+      if(servo_angle < 180)
+      {
+        servo_angle ++;
+      }
+      break;
+
+    case 2:                                 //X后：减，到 0 停
+      if(servo_angle > 0)
+      {
+        servo_angle --;
+      }
+      break;
+
+    case 3:                                 //Y前：往返扫描
+    case 4:                                 //Y后：往返扫描
+      if(servo_direction == UP)
+      {
+        if(servo_angle >= 180)
+        {
+          servo_direction = DOWN;
+        }
+        else
+        {
+          servo_angle ++;
+        }
+      }
+      else
+      {
+        if(servo_angle <= 0)
+        {
+          servo_direction = UP;
+        }
+        else
+        {
+          servo_angle --;
+        }
+      }
+      break;
+  }
+}
 //TIM2控制不同挡位、舵机角度
+
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) //每1ms执行一次
 {
   if(htim->Instance == TIM2)
   {
-    //呼吸灯闪烁
-    switch(breath_level){
-      case 0:
-      breath_duty = 0;
-      breath_direction = UP;   //防止重启时0--
-      break;
-      case 1:
-      for(uint8_t i = 0; i < 4; i ++) breath_tick();
-      break;
-      case 2:
-      for(uint8_t i = 0; i < 2; i ++) breath_tick();
-      break;
-      case 3:
-      breath_tick();
-      break;
-    }
-    if(breath_index == 0)
-    {
-      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, breath_duty);
-      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
-    }
-    else if(breath_index == 1)
-    {
-      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, breath_duty);
-      __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
-    }
-    //扫描模式
-    if(servo_mode == servo_adc)
-    {
-      
+    if(controllor == controllor_joystick && executor == executor_LED) joystick_led_tick();
+    else{
+      //呼吸灯闪烁
+      switch(breath_level){
+        case 0:
+        breath_duty = 0;
+        breath_direction = UP;   //防止重启时0--
+        break;
+        case 1:
+        for(uint8_t i = 0; i < 4; i ++) breath_tick();
+        break;
+        case 2:
+        for(uint8_t i = 0; i < 2; i ++) breath_tick();
+        break;
+        case 3:
+        breath_tick();
+        break;
+      }
+      if(breath_index == 0)
+      {
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, breath_duty);
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
+      }
+      else if(breath_index == 1)
+      {
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, breath_duty);
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+      }else
+      {
+        //3、4号灯时，12灯不动
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
+      }
     }
   }
 }
@@ -239,10 +425,16 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  while (1)//每秒100次
+  while (1)                             //每秒100次
   {
     key_scan(key_cnt, &controllor, &executor, &led_change_direction, &breath_level, &servo_mode);
-    
+    if(controllor == controllor_joystick)
+    {
+      if(executor == executor_LED)
+      {
+        joystick_mode = joystick_dir();
+      }
+    }
     HAL_Delay(10);
 
     /* USER CODE END WHILE */
