@@ -50,17 +50,22 @@
 
 /* USER CODE BEGIN PV */
 static uint16_t adc_val[2];                 //摇杆x、y轴 0~4095
+
 static uint16_t breath_duty = 0;            //占空比
 static uint8_t breath_direction = UP;        //1=正在变亮，0=正在变暗
 static uint8_t breath_level = 0;            //呼吸挡位
 static int8_t breath_index = 0;             //此时呼吸的LED灯编号，A板为0、1，B板为2、3
 static int8_t breath_circular = 0;          //LED轮流呼吸次数
 static uint8_t led_change_direction = UP;   //UP表示1->4,DOWN表示4->1
+
 static uint8_t servo_mode = servo_scan;     //舵机模式
+static int16_t servo_angle = 0;             //当前舵机度数
+static uint8_t servo_direction = UP;        //UP代表0->180
+
 static uint16_t key_cnt[3];                 //10ms记一次，5<cnt<100为有效按下，>100为有效长按
 static uint8_t executor = executor_LED;     //执行器默认为LED
 static uint8_t controllor = controllor_k1;  //控制器默认为k1
-static uint8_t servo_angle = 0;
+
 
 /* USER CODE END PV */
 
@@ -124,9 +129,29 @@ static void breath_tick(void)
     }
   }
 }
-//servo改变角度函数
-void servo_angle_k1(){
 
+//servo，k1改变角度函数
+void servo_angle_k1(){
+  if(servo_direction == UP)
+  {
+    if(180 - servo_angle <= 10) 
+    {
+      servo_angle = 180;
+      servo_direction = DOWN;
+    }else{
+      servo_angle += 10;
+    }
+  }
+  else
+  {
+    if(servo_angle <= 10)
+    {
+      servo_angle = 0;
+      servo_direction = UP;
+    }else{
+      servo_angle -= 10;
+    }
+  }
 }
 
 //TIM2控制不同挡位、舵机角度
@@ -134,6 +159,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) //每1ms执行一次
 {
   if(htim->Instance == TIM2)
   {
+    //呼吸灯闪烁
     switch(breath_level){
       case 0:
       breath_duty = 0;
@@ -158,6 +184,11 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) //每1ms执行一次
     {
       __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, breath_duty);
       __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+    }
+    //扫描模式
+    if(servo_mode == servo_adc)
+    {
+      
     }
   }
 }

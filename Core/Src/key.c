@@ -17,9 +17,9 @@ static void key1_long(uint8_t *executor,
     else *servo_mode = servo_scan;
   }
 }
+
 //k1短按，若执行器为LED，呼吸灯在0-3四个档位间循环切换
 //若执行器为舵机，舵机加10度，直至180度；再次按K1，舵机减10度，直至0度。
-
 static void key1_short(uint8_t *executor,uint8_t *breath_level)
 {
   if(*executor == executor_LED)
