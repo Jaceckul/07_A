@@ -488,7 +488,7 @@ void uart_send_state(void)
   tx[2] = get_led_mode();               //0灭 1呼吸 2闪D1D2 3闪D3D4
   tx[3] = breath_level;                 //呼吸灯挡位
   tx[4] = (uint8_t)breath_index;        //当前呼吸的led
-  tx[5] = led_change_direction;         //UP=1 DOWN=0，正好对应协议
+  tx[5] = led_change_direction;         //UP=1 DOWN=0
   tx[6] = (uint8_t)breath_circular;     //0~9
   tx[7] = controllor;                   //k1是0，摇杆是1
   tx[8] = executor;                     //led是0，舵机是1
@@ -564,7 +564,8 @@ int main(void)
 
       OLED_refresh_gram(); 
     }
-    if(HAL_GetTick() - tx_tick >= 100)
+
+    if(HAL_GetTick() - tx_tick >= 100)      //100ms传一次数据
     {
       tx_tick = HAL_GetTick();
       uart_send_state();
