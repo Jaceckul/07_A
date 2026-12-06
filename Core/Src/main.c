@@ -28,6 +28,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "key.h"
+#include "OLED.h"
 //#include "datalist.h"
 /* USER CODE END Includes */
 
@@ -39,8 +40,8 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define adc_mid  2048
-#define low_limit   1848
-#define high_limit   2282
+#define low_limit   1248
+#define high_limit   2482
 
 
 
@@ -55,6 +56,10 @@
 
 /* USER CODE BEGIN PV */
 static uint16_t adc_val[2];                 //摇杆x、y轴 0~4095
+static uint8_t tx[10];
+static uint32_t tx_tick = 0;
+static uint32_t oled_tick = 0;
+static uint8_t comm = 0;
 
 static uint16_t breath_duty = 0;            //占空比
 static uint16_t blink_duty = 0;             //闪烁计时，摇杆时启用
@@ -136,8 +141,37 @@ static void breath_tick(void)
   }
 }
 
-//servo，k1改变角度函数
-void servo_angle_k1(){
+//灯的行为：0灭 1呼吸 2闪D1D2 3闪D3D4
+static uint8_t get_led_mode(void)
+{
+  if(executor == executor_servo)
+  {
+    return 0;                          //舵机模式，灯灭
+  }
+
+  if(controllor == controllor_k1)
+  {
+    if(breath_level == 0)
+    {
+      return 0;                        //0档 = 灭
+    }
+    return 1;                          //其余档位 = 呼吸
+  }
+
+  switch(joystick_mode)                //摇杆模式
+  {
+    case 1:
+    case 2:  return 1;                 //X轴 = 呼吸
+    case 3:  return 2;                 //Y前 = D1D2闪
+    case 4:  return 3;                 //Y后 = D3D4闪
+    default: return 0;                 //不推 = 灭
+  }
+}
+
+
+//k1短按改变舵机角度函数
+void k1_servo_10(void){
+  servo_mode = servo_k1;
   if(servo_direction == UP)
   {
     if(180 - servo_angle <= 10) 
@@ -208,7 +242,7 @@ static void joystick_led_tick(void)
       {
         led_change_direction = DOWN; //D4→D1，计数减
       }
-
+      breath_level = 2;
       breath_tick();
       breath_tick();                 //2档：每ms两次 = 999ms一周期
 
@@ -255,7 +289,7 @@ static void joystick_led_tick(void)
 }
 
 //摇杆控舵机，1ms调用一次
-static void servo_tick(void)
+static void joystick_servo(void)
 {
   static uint8_t div = 0;
   static uint8_t last_mode = 0;
@@ -336,8 +370,8 @@ static void servo_tick(void)
   }
 }
 
-//K1长按触发的舵机扫描，1ms一次，5分频
-static void servo_scan_tick(void)
+//K1长按触发的舵机扫描
+static void k1_servo_scan(void)
 {
   static uint8_t div = 0;
   static uint8_t last_servo_mode = servo_adc;
@@ -381,27 +415,33 @@ static void servo_scan_tick(void)
   }
 }
 
-//TIM2控制不同挡位、舵机角度
+//TIM2
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) //每1ms执行一次
 {
   if(htim->Instance == TIM2)
   {
-    if(controllor == controllor_joystick && executor == executor_LED) joystick_led_tick();//摇杆+LED
-    else if(controllor == controllor_joystick && executor == executor_servo) //摇杆+舵机
-    {
-    servo_tick();
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
-    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
-    }
-    else if(executor == executor_servo)      //K1 + 舵机
-    {
-      if(servo_mode == servo_scan)
+    if(controllor == controllor_joystick){
+      if(executor == executor_LED)          //摇杆+LED
       {
-        servo_scan_tick();                   //长按切换后：持续扫描
+        joystick_led_tick();
+      }
+      else if(executor == executor_servo)     //摇杆+舵机
+      {
+        joystick_servo();
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
+      }
+    }
+    else if(executor == executor_servo)       //K1 + 舵机
+    {
+      if(servo_mode == servo_k1) {}
+       else if(servo_mode == servo_scan)
+      {
+        k1_servo_scan();                      //长按切换后：持续扫描
       }
       __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_3, 0);
       __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_4, 0);
-    }//k1 + LED
+    }                                         //k1 + LED
     else
     {
       //呼吸灯闪烁
@@ -439,7 +479,24 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) //每1ms执行一次
   }
 }
 
+//uart组帧、发送
+void uart_send_state(void)
+{
 
+  tx[0] = 0xAA;
+  tx[1] = 0x55;
+  tx[2] = get_led_mode();               //0灭 1呼吸 2闪D1D2 3闪D3D4
+  tx[3] = breath_level;                 //呼吸灯挡位
+  tx[4] = (uint8_t)breath_index;        //当前呼吸的led
+  tx[5] = led_change_direction;         //UP=1 DOWN=0，正好对应协议
+  tx[6] = (uint8_t)breath_circular;     //0~9
+  tx[7] = controllor;                   //k1是0，摇杆是1
+  tx[8] = executor;                     //led是0，舵机是1
+  tx[9] = servo_angle;                  //0~180
+
+
+  HAL_UART_Transmit(&huart1, tx, 10, 10);
+}
 /* USER CODE END 0 */
 
 /**
@@ -480,6 +537,7 @@ int main(void)
   HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_val, 2); //把摇杆的数值传到adc_val
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_3);
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_4);
+  OLED_init();
 
   /* USER CODE END 2 */
 
@@ -490,10 +548,26 @@ int main(void)
     key_scan(key_cnt, &controllor, &executor, &led_change_direction, &breath_level, &servo_mode);
     if(controllor == controllor_joystick)
     {
-      if(executor == executor_LED)
-      {
         joystick_mode = joystick_dir();
-      }
+    }
+
+    if(HAL_GetTick() - oled_tick >= 200)    //200ms刷一次oled
+    {
+      oled_tick = HAL_GetTick();
+      OLED_operate_gram(PEN_CLEAR);
+
+      OLED_printf(0, 0, "LEVEL:%d CYC:%d", breath_level, breath_circular);
+      OLED_printf(1, 0, "CTRL :%s", (controllor == controllor_k1) ? "K1" : "JOY");
+      OLED_printf(2, 0, "EXEC :%s", (executor == executor_LED) ? "LED" : "SERVO");
+      OLED_printf(3, 0, "ANG  :%3d", servo_angle);
+      OLED_printf(4, 0, "COMM :%c", comm ? 'Y' : 'N');
+
+      OLED_refresh_gram(); 
+    }
+    if(HAL_GetTick() - tx_tick >= 100)
+    {
+      tx_tick = HAL_GetTick();
+      uart_send_state();
     }
     HAL_Delay(10);
 

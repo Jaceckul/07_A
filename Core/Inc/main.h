@@ -54,7 +54,7 @@ extern "C" {
 void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
-void servo_angle_k1();
+void k1_servo_10(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/

@@ -7,6 +7,7 @@
 #define executor_servo 1
 #define servo_adc 0
 #define servo_scan 1
+#define servo_k1 2
 
 void key_scan(uint16_t *key_cnt,
     uint8_t *controllor,

@@ -29,7 +29,7 @@ static void key1_short(uint8_t *executor,uint8_t *breath_level)
   }
   else
   {
-    servo_angle_k1();  //定义在主程序
+    k1_servo_10();  //定义在主程序
   }
 }
 
